@@ -29,6 +29,8 @@ class AIClient:
                 - TIMEOUT: 请求超时时间（秒）
                 - NUM_RETRIES: 重试次数（可选）
                 - FALLBACK_MODELS: 备用模型列表（可选）
+                - EXTRA_PARAMS: 透传给 LiteLLM 的额外参数（可选），如
+                  extra_headers、top_p、presence_penalty、stop 等
         """
         self.model = config.get("MODEL", "deepseek/deepseek-chat")
         self.api_key = config.get("API_KEY") or os.environ.get("AI_API_KEY", "")
@@ -38,10 +40,14 @@ class AIClient:
         self.timeout = config.get("TIMEOUT", 120)
         self.num_retries = config.get("NUM_RETRIES", 2)
         self.fallback_models = config.get("FALLBACK_MODELS", [])
-        self.extra_params = config.get("EXTRA_PARAMS", {})
-        # 思考模式控制（DeepSeek V4 系列专用）
-        # True=思考模式, False=非思考模式, None=不发送 thinking 参数（兼容其他模型）
-        self.thinking_mode = config.get("THINKING_MODE")
+        # config.yaml 中 ai.extra_params 的透传参数（如自定义请求头）
+        self.extra_params = config.get("EXTRA_PARAMS") or {}
+        if not isinstance(self.extra_params, dict):
+            print(
+                f"[AI] 配置错误: ai.extra_params 应为字典，"
+                f"当前为 {type(self.extra_params).__name__}，已忽略"
+            )
+            self.extra_params = {}
 
     def chat(
         self,
@@ -87,23 +93,10 @@ class AIClient:
         if self.fallback_models:
             params["fallbacks"] = self.fallback_models
 
-        # 合并配置中的额外参数（extra_params，调用方 kwargs 优先级更高）
-        for key, value in self.extra_params.items():
-            if key not in params:
-                params[key] = value
-
-        # 思考模式控制（DeepSeek V4 系列专用，通过 extra_body 传递）
-        # 支持按调用覆盖：client.chat(messages, thinking_mode=True/False)
-        thinking_mode = kwargs.pop("thinking_mode", None)
-        if thinking_mode is None:
-            thinking_mode = self.thinking_mode
-        if thinking_mode is not None:
-            extra_body = dict(params.get("extra_body", {}) or {})
-            extra_body["thinking"] = {"type": "enabled" if thinking_mode else "disabled"}
-            params["extra_body"] = extra_body
-
-        # 合并其他额外参数（调用方 kwargs 覆盖默认配置）
-        for key, value in kwargs.items():
+        # 合并配置文件中的 extra_params（如自定义请求头 extra_headers），
+        # 再用调用方 kwargs 覆盖；两者均不覆盖上方已确定的核心参数，
+        # 因此未配置 extra_params 时行为与原先完全一致
+        for key, value in {**self.extra_params, **kwargs}.items():
             if key not in params:
                 params[key] = value
 

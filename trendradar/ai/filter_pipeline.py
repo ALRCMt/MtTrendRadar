@@ -6,8 +6,6 @@ AI 筛选流水线
 标签管理 → 待分类新闻收集 → 批量 AI 分类 → 结果保存 → 报告数据转换
 """
 
-import difflib
-import re
 from typing import Any, Callable, Dict, List, Optional
 
 from trendradar.ai.filter import AIFilter, AIFilterResult
@@ -21,56 +19,6 @@ from trendradar.utils.time import (
 
 class AIFilterPipeline:
     """AI 筛选流水线，编排标签提取、批量分类、结果存储的完整流程"""
-
-    @staticmethod
-    def _normalize_title(title: str) -> str:
-        """规范化标题用于去重比较"""
-        t = title.lower()
-        t = re.sub(r'[^\w\u4e00-\u9fff]', '', t)
-        return t.strip()
-
-    @staticmethod
-    def _deduplicate_titles(entries: List[Dict]) -> List[Dict]:
-        """对标题列表做模糊去重，相似标题只保留最长/最详细的一条"""
-        if not entries:
-            return entries
-
-        # 规范化并分组
-        groups = []  # [(norm, entry), ...]
-        for e in entries:
-            norm = AIFilterPipeline._normalize_title(e.get("title", ""))
-            if norm:
-                groups.append((norm, e))
-
-        # 用 difflib 做模糊去重
-        kept = []
-        used = [False] * len(groups)
-        for i in range(len(groups)):
-            if used[i]:
-                continue
-            cluster = [i]
-            norm_i, _ = groups[i]
-            for j in range(i + 1, len(groups)):
-                if used[j]:
-                    continue
-                norm_j, _ = groups[j]
-                # 短文本直接用包含关系判断
-                if norm_i in norm_j or norm_j in norm_i:
-                    cluster.append(j)
-                elif len(norm_i) > 5 and len(norm_j) > 5:
-                    ratio = difflib.SequenceMatcher(None, norm_i, norm_j).ratio()
-                    if ratio > 0.85:
-                        cluster.append(j)
-            if len(cluster) == 1:
-                kept.append(groups[i][1])
-            else:
-                # 从相似组中保留标题最长的
-                best = max(cluster, key=lambda idx: len(groups[idx][1].get("title", "")))
-                kept.append(groups[best][1])
-            for idx in cluster:
-                used[idx] = True
-
-        return kept
 
     def __init__(
         self,
@@ -100,20 +48,6 @@ class AIFilterPipeline:
         self._max_news = config.get("MAX_NEWS_PER_KEYWORD", 0)
 
         self._feed_max_age_map = self._build_feed_max_age_map()
-        self._feed_max_items_map = self._build_feed_max_items_map()
-
-    def _build_feed_max_items_map(self) -> Dict[str, int]:
-        """构建 feed_id → max_items 映射"""
-        result = {}
-        for feed_cfg in self._rss_feeds:
-            feed_id = feed_cfg.get("id", "")
-            max_items = feed_cfg.get("max_items")
-            if max_items is not None:
-                try:
-                    result[feed_id] = int(max_items)
-                except (ValueError, TypeError):
-                    pass
-        return result
 
     def _build_feed_max_age_map(self) -> Dict[str, int]:
         result = {}
@@ -542,24 +476,9 @@ class AIFilterPipeline:
         mode: str = "daily",
         new_titles: Optional[Dict] = None,
         rss_new_urls: Optional[set] = None,
-        analysis_min_score: Optional[float] = None,
-        max_news: Optional[int] = None,
     ) -> tuple:
         """
         将 AI 筛选结果转换为与关键词匹配相同的数据结构
-
-        Args:
-            ai_filter_result: AI 筛选结果
-            mode: 报告模式
-            new_titles: 新标题映射
-            rss_new_urls: 新的 RSS URL 集合
-            analysis_min_score: AI 分析最低分数（低于配置的 MIN_SCORE 时，
-                                介于 analysis_min_score 和 MIN_SCORE 之间的
-                                条目会被标记为 is_analysis_only，供 AI 分析参考
-                                但不推送不存储）
-            max_news: 每标签条数上限覆盖值（None=使用配置的 MAX_NEWS_PER_KEYWORD；
-                      0=不限制；正数=自定义上限）。AI 深度分析传入 0 以覆盖
-                      全天所有 ≥analysis_min_score 的结果，不受展示截断影响。
 
         Returns:
             (hotlist_stats, rss_stats, rss_new_stats)
@@ -581,8 +500,6 @@ class AIFilterPipeline:
                 print(f"[AI筛选] current 模式：最新时间 {latest_time}，过滤已下榜新闻")
 
         filtered_count = 0
-        feed_item_counts: Dict[str, int] = {}  # 追踪每个 feed 已保留的条数
-        feed_max_items_filtered = 0
         for tag_data in ai_filter_result.tags:
             tag_name = tag_data.get("tag", "")
             items = tag_data.get("items", [])
@@ -603,24 +520,7 @@ class AIFilterPipeline:
                 if min_score > 0:
                     score = item.get("relevance_score", 0)
                     if score < min_score:
-                        # 检查是否允许 AI 分析看到更低分的弱信号
-                        if analysis_min_score is not None and min_score > analysis_min_score >= 0 and score >= analysis_min_score:
-                            # 浅拷贝避免修改原始数据，标记为"仅用于 AI 分析"
-                            item = dict(item)
-                            item["is_analysis_only"] = True
-                        else:
-                            continue
-
-                # 每个 feed 的条数上限
-                if self._feed_max_items_map and source_type == "rss":
-                    feed_id = item.get("source_id", "")
-                    max_items = self._feed_max_items_map.get(feed_id)
-                    if max_items is not None:
-                        current_count = feed_item_counts.get(feed_id, 0)
-                        if current_count >= max_items:
-                            feed_max_items_filtered += 1
-                            continue
-                        feed_item_counts[feed_id] = current_count + 1
+                        continue
 
                 first_time = item.get("first_time", "")
                 last_time = item.get("last_time", "")
@@ -666,7 +566,6 @@ class AIFilterPipeline:
                     "rank_threshold": self._rank_threshold,
                     "count": item.get("count", 1),
                     "is_new": is_new,
-                    "is_analysis_only": item.get("is_analysis_only", False),
                     "time_display": time_display,
                     "matched_keyword": tag_name,
                 }
@@ -677,12 +576,8 @@ class AIFilterPipeline:
                     hotlist_titles.append(title_entry)
 
             if hotlist_titles:
-                hotlist_titles = self._deduplicate_titles(hotlist_titles)
-                # max_news 覆盖配置的 MAX_NEWS_PER_KEYWORD：推送/HTML 用配置值(20)做展示裁剪，
-                # AI 深度分析传 0 表示不限制（覆盖全天所有 ≥analysis_min_score 的结果）
-                per_tag_limit = self._max_news if max_news is None else max_news
-                if per_tag_limit > 0:
-                    hotlist_titles = hotlist_titles[:per_tag_limit]
+                if self._max_news > 0:
+                    hotlist_titles = hotlist_titles[:self._max_news]
                 hotlist_stats.append({
                     "word": tag_name,
                     "count": len(hotlist_titles),
@@ -691,10 +586,8 @@ class AIFilterPipeline:
                 })
 
             if rss_titles:
-                rss_titles = self._deduplicate_titles(rss_titles)
-                per_tag_limit = self._max_news if max_news is None else max_news
-                if per_tag_limit > 0:
-                    rss_titles = rss_titles[:per_tag_limit]
+                if self._max_news > 0:
+                    rss_titles = rss_titles[:self._max_news]
                 rss_stats.append({
                     "word": tag_name,
                     "count": len(rss_titles),
@@ -714,9 +607,6 @@ class AIFilterPipeline:
             total_kept = sum(s["count"] for s in hotlist_stats)
             print(f"[AI筛选] current 模式：过滤 {filtered_count} 条已下榜新闻，保留 {total_kept} 条当前在榜")
 
-        if feed_max_items_filtered > 0:
-            print(f"[AI筛选] 按源条数上限过滤：共过滤 {feed_max_items_filtered} 条")
-
         if min_score > 0:
             hotlist_kept = sum(s["count"] for s in hotlist_stats)
             rss_kept = sum(s["count"] for s in rss_stats)
@@ -724,15 +614,7 @@ class AIFilterPipeline:
             parts = [f"热榜 {hotlist_kept} 条"]
             if rss_kept > 0:
                 parts.append(f"RSS {rss_kept} 条")
-            msg = f"[AI筛选] 分数过滤：min_score={min_score}，保留 {total_kept} 条 score≥{min_score} ({', '.join(parts)})"
-            if analysis_min_score is not None and analysis_min_score < min_score:
-                analysis_only = sum(
-                    1 for s in hotlist_stats + rss_stats
-                    for t in s.get("titles", [])
-                    if t.get("is_analysis_only")
-                )
-                msg += f"，其中 {analysis_only} 条仅用于 AI 分析（analysis_min_score={analysis_min_score}）"
-            print(msg)
+            print(f"[AI筛选] 分数过滤：min_score={min_score}，保留 {total_kept} 条 score≥{min_score} ({', '.join(parts)})")
 
         sort_key_priority = lambda x: (x.get("position", 9999), -x["count"], x["word"])
         sort_key_count = lambda x: (-x["count"], x.get("position", 9999), x["word"])

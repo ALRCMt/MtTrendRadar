@@ -71,10 +71,9 @@ class RSSFetcher:
         """创建请求会话"""
         session = requests.Session()
         session.headers.update({
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
+            "User-Agent": "TrendRadar/2.0 RSS Reader (https://github.com/trendradar)",
             "Accept": "application/feed+json, application/json, application/rss+xml, application/atom+xml, application/xml, text/xml, */*",
             "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
-            "Referer": "https://linux.do/",
         })
 
         if self.use_proxy and self.proxy_url:
@@ -95,67 +94,82 @@ class RSSFetcher:
         Returns:
             (条目列表, 错误信息) 元组
         """
-        max_retries = 4
-        min_retry_wait = 3
-        max_retry_wait = 5
-
-        retries = 0
-        while retries <= max_retries:
-            try:
-                response = self.session.get(feed.url, timeout=self.timeout)
-                response.raise_for_status()
-                break  # 成功则跳出重试循环
-
-            except Exception as e:
-                retries += 1
-                if retries <= max_retries:
-                    base_wait = random.uniform(min_retry_wait, max_retry_wait)
-                    additional_wait = (retries - 1) * random.uniform(1, 2)
-                    wait_time = base_wait + additional_wait
-                    print(f"[RSS] {feed.name}: 请求失败 ({e}), {wait_time:.2f}s 后第 {retries} 次重试...")
-                    time.sleep(wait_time)
-                else:
-                    error = f"请求失败: {e}"
-                    print(f"[RSS] {feed.name}: {error}")
-                    return [], error
-
         try:
+            # 瞬时请求故障只额外尝试一次，不增加等待。
+            for attempt in range(2):
+                try:
+                    response = self.session.get(feed.url, timeout=self.timeout)
+                    response.raise_for_status()
+                    break
+                except requests.RequestException as e:
+                    error_response = e.response
+                    retryable = isinstance(e, (requests.Timeout, requests.ConnectionError)) and not isinstance(
+                        e, requests.exceptions.SSLError
+                    )
+                    if isinstance(e, requests.HTTPError):
+                        retryable = error_response is not None and error_response.status_code in {
+                            408, 500, 502, 503, 504
+                        }
+                    # 不提前重试带服务端等待指令的失败响应。
+                    if (
+                        not retryable
+                        or attempt == 1
+                        or (error_response is not None and "Retry-After" in error_response.headers)
+                    ):
+                        raise
+
             parsed_items = self.parser.parse(response.text, feed.url)
-        except Exception as e:
-            error = f"RSS 解析失败: {e}"
+
+            # 限制条目数量（0=不限制）
+            if feed.max_items > 0:
+                parsed_items = parsed_items[:feed.max_items]
+
+            # 转换为 RSSItem（使用配置的时区）
+            now = get_configured_time(self.timezone)
+            crawl_time = now.strftime("%H:%M")
+            items = []
+
+            for parsed in parsed_items:
+                item = RSSItem(
+                    title=parsed.title,
+                    feed_id=feed.id,
+                    feed_name=feed.name,
+                    url=parsed.url,
+                    guid=parsed.guid or "",
+                    published_at=parsed.published_at or "",
+                    summary=parsed.summary or "",
+                    author=parsed.author or "",
+                    crawl_time=crawl_time,
+                    first_time=crawl_time,
+                    last_time=crawl_time,
+                    count=1,
+                )
+                items.append(item)
+
+            # 注意：新鲜度过滤已移至推送阶段（_convert_rss_items_to_list）
+            # 这样所有文章都会存入数据库，但旧文章不会推送
+            print(f"[RSS] {feed.name}: 获取 {len(items)} 条")
+            return items, None
+
+        except requests.Timeout:
+            error = f"请求超时 ({self.timeout}s)"
             print(f"[RSS] {feed.name}: {error}")
             return [], error
 
-        # 限制条目数量（0=不限制）
-        if feed.max_items > 0:
-            parsed_items = parsed_items[:feed.max_items]
+        except requests.RequestException as e:
+            error = f"请求失败: {e}"
+            print(f"[RSS] {feed.name}: {error}")
+            return [], error
 
-        # 转换为 RSSItem（使用配置的时区）
-        now = get_configured_time(self.timezone)
-        crawl_time = now.strftime("%H:%M")
-        items = []
+        except ValueError as e:
+            error = f"解析失败: {e}"
+            print(f"[RSS] {feed.name}: {error}")
+            return [], error
 
-        for parsed in parsed_items:
-            item = RSSItem(
-                title=parsed.title,
-                feed_id=feed.id,
-                feed_name=feed.name,
-                url=parsed.url,
-                guid=parsed.guid or "",
-                published_at=parsed.published_at or "",
-                summary=parsed.summary or "",
-                author=parsed.author or "",
-                crawl_time=crawl_time,
-                first_time=crawl_time,
-                last_time=crawl_time,
-                count=1,
-            )
-            items.append(item)
-
-        # 注意：新鲜度过滤已移至推送阶段（_convert_rss_items_to_list）
-        # 这样所有文章都会存入数据库，但旧文章不会推送
-        print(f"[RSS] {feed.name}: 获取 {len(items)} 条")
-        return items, None
+        except Exception as e:
+            error = f"未知错误: {e}"
+            print(f"[RSS] {feed.name}: {error}")
+            return [], error
 
     def fetch_all(self) -> RSSData:
         """
