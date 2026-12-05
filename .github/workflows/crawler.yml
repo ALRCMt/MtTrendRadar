@@ -27,7 +27,7 @@ on:
         type: string
         default: 'always_on'
       check_expiration:
-        description: '试用期 7 天检查（默认关闭；勾选后启用过期禁用逻辑）'
+        description: '试用期 40 天检查（默认关闭；勾选后启用过期禁用逻辑）'
         required: false
         type: boolean
         default: false
@@ -73,7 +73,7 @@ jobs:
             CURRENT_TIMESTAMP=$(date +%s)
             FIRST_RUN_TIMESTAMP=$(date -d "$FIRST_RUN_DATE" +%s)
             DIFF_SECONDS=$((CURRENT_TIMESTAMP - FIRST_RUN_TIMESTAMP))
-            LIMIT_SECONDS=604800
+            LIMIT_SECONDS=3456000
 
             if [ $DIFF_SECONDS -gt $LIMIT_SECONDS ]; then
               echo "⚠️ 试用期已结束，请运行 'Check In' 签到续期"
@@ -161,6 +161,7 @@ jobs:
           S3_ENDPOINT_URL: ${{ secrets.S3_ENDPOINT_URL }}
           S3_REGION: ${{ secrets.S3_REGION }}
           GITHUB_ACTIONS: true
+          SCHEDULE_PRESET: ${{ inputs.preset || '' }}
         run: uv run python -m trendradar
 
       # --------------------------------------------------------------------------------
