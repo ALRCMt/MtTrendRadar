@@ -33,7 +33,7 @@
 #   每次被唤醒后，程序按以下三个阶段依次执行：
 #
 #     1️⃣ 采集（collect）
-#        爬取各热榜平台 + RSS 订阅源 + 联网搜索（联网搜索也可用 search / once.search 单独控频），存入数据库
+#        爬取各热榜平台 + RSS 订阅源的最新数据，存入数据库
 #
 #                  ⬇
 #
@@ -56,7 +56,6 @@
 #
 #     platforms.enabled: false   → 永远不爬热榜（无论 timeline 怎么设置）
 #     rss.enabled: false         → 永远不爬 RSS（同上）
-#     web_search.enabled: false  → 永远不执行联网搜索（同上）
 #     notification.enabled: false → 永远不推送（同上）
 #     ai_analysis.enabled: false  → 永远不分析（同上）
 #
@@ -124,10 +123,11 @@ presets:
     # 因为这个模式没有划分时间段，所以 default 就是全天的行为
     default:
       collect: true                # 采集数据（爬取热榜 + RSS）
-      analyze: false               # 不做 AI 分析（节省 API 费用）
-      ai_mode: "current"           # AI 分析当前榜单
+      analyze: true              # 做 AI 分析（不节省 API 费用）
+      ai_mode: "daily"           # AI 分析当前榜单
       push: true                   # 有新内容就推送
-      report_mode: "incremental"   # 只推送新增内容，避免重复
+      report_mode: "daily"   # 推送内容，重复
+      min_score: 0.4           # 手动触发时可见弱信号趋势
       once:                        # 限制每个时间段内只执行一次
         analyze: false             #   不限制分析次数
         push: false                #   不限制推送次数
@@ -407,17 +407,15 @@ custom:
   # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
   default:
     collect: true                  # 是否采集数据（爬取热榜 + RSS）
-    analyze: false                 # 是否执行 AI 分析
-    ai_mode: "current"            # AI 分析模式:
+    analyze: false                # 默认只采集，不分析
+    ai_mode: "daily"            # AI 分析模式:
                                    #   follow_report → 跟随 report_mode
                                    #   daily         → 强制全天汇总
                                    #   current       → 强制当前榜单
                                    #   incremental   → 强制增量模式
-    push: false                    # 是否发送推送通知
-    report_mode: "current"         # 报告模式:
-                                   #   daily       → 当日所有新闻的汇总
-                                   #   current     → 当前在榜的新闻
-                                   #   incremental → 只推送新增内容
+    push: false                    # 默认不推送，只有周日中午推送
+    report_mode: "current"         # 默认使用当天汇总模式
+    search: false                  # 联网搜索默认关闭，跟官方 open gate 控制
 
                                    
     # frequency_file: "general.txt"
@@ -441,14 +439,10 @@ custom:
                                    # 时间段（period）中也可以设置此字段来覆盖
                                    # 例如晚间汇总用 AI 筛选：
                                    #   filter_method: "ai"
-
-    # search: true                 # 是否在这个时间段执行联网搜索（可选，不填则跟着 collect 走）
-                                   # 例如静默期不想花搜索额度，可以设 search: false，只在早晚时段设 search: true
-    # search_file: "policy.txt"    # 联网搜索任务文件（可选，位于 config/custom/search/，不填用默认的 search_queries.txt）
     once:
       analyze: true                # 该时间段内只分析一次（省 API）
       push: true                   # 该时间段内只推送一次（省打扰）
-      # search: true               # 该时间段内只执行一次联网搜索（省搜索额度）
+      search: true                 # 联网搜索也只执行一次（省搜索额度）
 
 
   # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -465,51 +459,31 @@ custom:
   # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
   periods:
 
-    deep_quiet:
-      name: "深夜静默"
-      start: "23:00"
-      end: "06:00"                 # 23:00 → 次日 06:00（跨日时间段）
-      # frequency_file: "xxx.txt"               # 关键词文件（可选，位于 config/custom/keyword/）
-      # interests_file: "xxx.txt"                # AI 兴趣文件（可选，位于 config/custom/ai/）
-      # filter_method: "keyword"                # 筛选策略（可选: keyword | ai，不填用全局 filter.method）
-      collect: true                # 夜间继续采集数据
-      analyze: true                # 夜间可以跑 AI 分析（反正不推送）
-      push: false                  # 深夜不推送，避免打扰
+    evening_push:
+      name: "晚间推送"
+      start: "16:00"
+      end: "22:00"      # 覆盖每天 18:00 的触发点（留缓冲，即使有几分钟延迟也能命中）
+      analyze: true                # 晚间做汇总分析
+      ai_mode: "daily"           # AI 分析全天内容
+      push: true                   # 每晚推送当天汇总
+      report_mode: "daily"       # 当日全部新闻汇总
+      min_score: 0.4             # 弱信号阈值：让 AI 分析能看到更低分的条目发现趋势
+      once:
+        analyze: true              # 本时间段内只分析一次
+        push: true
 
-    weekday_morning:
-      name: "工作日早间"
-      start: "08:00"
-      end: "10:00"                 # 跨度 2h，留足触发裕量
-      # frequency_file: "xxx.txt"               # 关键词文件（可选，位于 config/custom/keyword/）
-      # interests_file: "xxx.txt"                # AI 兴趣文件（可选，位于 config/custom/ai/）
-      # filter_method: "keyword"                # 筛选策略（可选: keyword | ai，不填用全局 filter.method）
-      push: true                   # 早上推送一次
-      report_mode: "incremental"   # 只推新增内容
-      # once 继承 default（push: true）→ 窗口内只推一次
-
-    weekend_morning:
-      name: "周末早间"
-      start: "10:00"
-      end: "12:00"                 # 跨度 2h
-      # frequency_file: "xxx.txt"               # 关键词文件（可选，位于 config/custom/keyword/）
-      # interests_file: "xxx.txt"                # AI 兴趣文件（可选，位于 config/custom/ai/）
-      # filter_method: "keyword"                # 筛选策略（可选: keyword | ai，不填用全局 filter.method）
-      push: true
-      report_mode: "daily"         # 周末看全天汇总
-      # once 继承 default（push: true）→ 窗口内只推一次
-
-    evening_summary:
-      name: "晚间汇总"
-      start: "19:00"
-      end: "21:00"
-      # frequency_file: "xxx.txt"               # 关键词文件（可选，位于 config/custom/keyword/）
-      # interests_file: "xxx.txt"                # AI 兴趣文件（可选，位于 config/custom/ai/）
-      # filter_method: "keyword"                # 筛选策略（可选: keyword | ai，不填用全局 filter.method）
-      analyze: true                # 晚间做 AI 分析
-      ai_mode: "daily"             # AI 也分析全天内容
-      push: true                   # 晚间推送
-      report_mode: "daily"         # 当日全部新闻汇总
-      # once 继承 default（analyze: true, push: true）→ 只分析/推送一次
+    sunday_morning:
+      name: "周日早间推送"
+      start: "04:00"
+      end: "09:00"      # 覆盖周日 06:00 的触发点
+      collect: true                # 仍然采集数据
+      analyze: true                # 同步分析，确保推送结果为最新汇总
+      ai_mode: "current"           # 周日推送最近内容的汇总
+      push: true                   # 仅在周日早间推送
+      report_mode: "daily"       # 当日全部新闻汇总
+      once:
+        analyze: true              # 本时间段内只分析一次
+        push: true
 
 
   # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -520,25 +494,25 @@ custom:
   # 然后在第 3 步的 week_map 中分配给不同的星期。
   # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
   day_plans:
-    workday:                       # 工作日计划
-      periods: ["deep_quiet", "weekday_morning", "evening_summary"]
-    weekend:                       # 周末计划（用 weekend_morning 替换 weekday_morning）
-      periods: ["deep_quiet", "weekend_morning", "evening_summary"]
+    weekday:
+      periods: ["evening_push"]    # 周一~周六：18:00 触发 → 晚间推送
+    sunday:
+      periods: ["sunday_morning"]  # 周日：06:00 触发 → 早间推送
 
 
-  # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
   # 第 3 步：指定每天用哪个日计划
   #
   # 1=周一  2=周二  3=周三  4=周四  5=周五  6=周六  7=周日
-  # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
   week_map:
-    1: "workday"                   # 周一 → 工作日计划
-    2: "workday"                   # 周二
-    3: "workday"                   # 周三
-    4: "workday"                   # 周四
-    5: "workday"                   # 周五
-    6: "weekend"                   # 周六 → 周末计划
-    7: "weekend"                   # 周日
+    1: "weekday"
+    2: "weekday"
+    3: "weekday"
+    4: "weekday"
+    5: "weekday"
+    6: "weekday"
+    7: "sunday"
 
 
   # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
